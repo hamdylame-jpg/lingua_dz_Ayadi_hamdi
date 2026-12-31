@@ -121,24 +121,22 @@ class _MainShellState extends State<MainShell> {
           ],
         ),
         actions: [
-          Builder(
-            builder: (ctx) => IconButton(
-              icon: const Icon(Icons.settings_rounded),
-              tooltip: 'الإعدادات',
-              onPressed: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => SettingsPage(
-                      prefs: widget.prefs,
-                      uiLang: widget.uiLang,
-                      darkMode: widget.darkMode,
-                      onChanged: widget.onSettingsChanged,
-                    ),
+          IconButton(
+            icon: const Icon(Icons.settings_rounded),
+            tooltip: 'الإعدادات',
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => SettingsPage(
+                    prefs: widget.prefs,
+                    uiLang: widget.uiLang,
+                    darkMode: widget.darkMode,
+                    onChanged: widget.onSettingsChanged,
                   ),
-                );
-              },
-            ),
+                ),
+              );
+            },
           ),
         ],
       ),
@@ -157,7 +155,6 @@ class _MainShellState extends State<MainShell> {
   }
 }
 
-// ==================== 1. تبويب المعلم الذكي ====================
 class TutorTab extends StatefulWidget {
   final SharedPreferences prefs;
   final String uiLang;
@@ -267,16 +264,16 @@ class _TutorTabState extends State<TutorTab> with SingleTickerProviderStateMixin
 ''';
 
     try {
-      final url = Uri.parse(
-        'https://generativelanguage.googleapis.com/v1beta/models/$_model:generateContent?key=${_apiKey.trim()}',
-      );
-
       await KnowledgeBase().load();
       final ragItems = KnowledgeBase().search(text, limit: 5);
       final ragContext = KnowledgeBase().buildContext(ragItems);
       final enrichedUserText = ragContext.isEmpty
           ? text
           : '[معلومات مرجعية من قاعدة المعرفة]\n$ragContext\n[سؤال الطالب]\n$text';
+
+      final url = Uri.parse(
+        'https://generativelanguage.googleapis.com/v1beta/models/$_model:generateContent?key=${_apiKey.trim()}',
+      );
 
       final recent = _msgs.length > 8 ? _msgs.sublist(_msgs.length - 8) : _msgs;
       final contents = <Map<String, dynamic>>[];
@@ -402,7 +399,6 @@ class _TutorTabState extends State<TutorTab> with SingleTickerProviderStateMixin
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return Column(
       children: [
-        // رأس المعلم الروبوت المتحرك
         Container(
           width: double.infinity,
           padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 16),
@@ -433,7 +429,7 @@ class _TutorTabState extends State<TutorTab> with SingleTickerProviderStateMixin
                         ),
                         boxShadow: [
                           BoxShadow(
-                            color: const Color(0xFF00E5FF).withOpacity(0.5),
+                            color: const Color(0xFF00E5FF).withAlpha(128),
                             blurRadius: _loading ? 18 : 10,
                             spreadRadius: 2,
                           )
@@ -459,7 +455,7 @@ class _TutorTabState extends State<TutorTab> with SingleTickerProviderStateMixin
                           ? 'جاري التحليل والرد بسرعة...'
                           : _speaking
                               ? '🔊 ينطق الألمانية الآن...'
-                              : 'جاهز 24/24 • A1 إلى C1 • شرح بالدارجة',
+                              : 'جاهز 24/24 • A1 إلى C1 • RAG مفعّل',
                       style: const TextStyle(fontSize: 12, color: Colors.white70),
                     ),
                   ],
@@ -473,8 +469,6 @@ class _TutorTabState extends State<TutorTab> with SingleTickerProviderStateMixin
             ],
           ),
         ),
-
-        // أزرار سريعة
         SizedBox(
           height: 46,
           child: ListView(
@@ -488,8 +482,6 @@ class _TutorTabState extends State<TutorTab> with SingleTickerProviderStateMixin
             ],
           ),
         ),
-
-        // المحادثة
         Expanded(
           child: ListView.builder(
             controller: _scroll,
@@ -516,7 +508,7 @@ class _TutorTabState extends State<TutorTab> with SingleTickerProviderStateMixin
                     borderRadius: BorderRadius.circular(16),
                     boxShadow: [
                       BoxShadow(
-                        color: Colors.black.withOpacity(0.15),
+                        color: Colors.black.withAlpha(40),
                         blurRadius: 6,
                         offset: const Offset(0, 2),
                       )
@@ -531,7 +523,10 @@ class _TutorTabState extends State<TutorTab> with SingleTickerProviderStateMixin
                           padding: const EdgeInsets.only(top: 6),
                           child: Text(
                             '📚 مدعوم بـ Goethe 5000 + 365 قاعدة + 2300 جملة',
-                            style: TextStyle(fontSize: 10.5, color: Colors.grey),
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              color: isDark ? Colors.white54 : Colors.grey.shade600,
+                            ),
                           ),
                         ),
                       if (!isUser)
@@ -550,14 +545,11 @@ class _TutorTabState extends State<TutorTab> with SingleTickerProviderStateMixin
             },
           ),
         ),
-
         if (_loading)
           const Padding(
             padding: EdgeInsets.all(6),
             child: LinearProgressIndicator(minHeight: 2),
           ),
-
-        // مربع الإدخال
         SafeArea(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(10, 6, 10, 10),
@@ -603,7 +595,6 @@ class _TutorTabState extends State<TutorTab> with SingleTickerProviderStateMixin
     );
   }
 
-  // تنسيق النص بدون رموز ** الخام
   Widget _buildFormattedText(String text, bool isUser) {
     final lines = text.split('\n');
     final children = <Widget>[];
@@ -653,7 +644,6 @@ class _TutorTabState extends State<TutorTab> with SingleTickerProviderStateMixin
   }
 }
 
-// ==================== 2. تبويب التعلم الممتع (أبحاث + بطاقات SRS) ====================
 class LearnTab extends StatefulWidget {
   const LearnTab({super.key});
 
@@ -695,7 +685,7 @@ class _LearnTabState extends State<LearnTab> {
               SizedBox(height: 6),
               Text(
                 'يعتمد على: التذكر النشط + التكرار المتباعد + المدخل المفهوم + المحاكاة الصوتية. اضغط على البطاقة لقلبها وسماع النطق.',
-                style: TextStyle(color: Colors.white90, fontSize: 13),
+                style: TextStyle(color: Colors.white70, fontSize: 13),
               ),
             ],
           ),
@@ -784,7 +774,6 @@ class _LearnTabState extends State<LearnTab> {
   }
 }
 
-// ==================== 3. تبويب المواقف الحية ====================
 class ScenariosTab extends StatelessWidget {
   const ScenariosTab({super.key});
 
@@ -810,7 +799,7 @@ class ScenariosTab extends StatelessWidget {
           child: ListTile(
             contentPadding: const EdgeInsets.all(14),
             leading: CircleAvatar(
-              backgroundColor: (s['color'] as Color).withOpacity(0.2),
+              backgroundColor: (s['color'] as Color).withAlpha(50),
               child: Icon(s['icon'] as IconData, color: s['color'] as Color, size: 28),
             ),
             title: Text(s['title'] as String, style: const TextStyle(fontWeight: FontWeight.bold)),
@@ -828,7 +817,6 @@ class ScenariosTab extends StatelessWidget {
   }
 }
 
-// ==================== 4. تبويب الاشتراكات ====================
 class SubscriptionTab extends StatefulWidget {
   final SharedPreferences prefs;
   const SubscriptionTab({super.key, required this.prefs});
@@ -894,7 +882,6 @@ class _SubscriptionTabState extends State<SubscriptionTab> {
           ),
         ),
         const SizedBox(height: 18),
-
         _planCard(
           title: 'الخطة الشهرية Pro',
           price: '2000 دج / شهر',
@@ -907,7 +894,6 @@ class _SubscriptionTabState extends State<SubscriptionTab> {
           badge: 'الأكثر طلباً',
         ),
         const SizedBox(height: 12),
-
         _planCard(
           title: 'الخطة السنوية Pro',
           price: '24000 دج / سنة كاملة',
@@ -919,7 +905,6 @@ class _SubscriptionTabState extends State<SubscriptionTab> {
           ],
           badge: 'أفضل قيمة',
         ),
-
         const SizedBox(height: 20),
         const Text('🔑 تفعيل الاشتراك (بعد الدفع عبر BaridiMob / CCP):', style: TextStyle(fontWeight: FontWeight.bold)),
         const SizedBox(height: 8),
@@ -963,7 +948,7 @@ class _SubscriptionTabState extends State<SubscriptionTab> {
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Text(title, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
-                Chip(label: Text(badge), backgroundColor: Colors.amberAccent.withOpacity(0.25)),
+                Chip(label: Text(badge), backgroundColor: Colors.amberAccent.withAlpha(60)),
               ],
             ),
             const SizedBox(height: 6),
@@ -986,7 +971,6 @@ class _SubscriptionTabState extends State<SubscriptionTab> {
   }
 }
 
-// ==================== 5. قائمة الإعدادات (4 لغات + مفتاح + ثيم) ====================
 class SettingsPage extends StatefulWidget {
   final SharedPreferences prefs;
   final String uiLang;
@@ -1048,7 +1032,6 @@ class _SettingsPageState extends State<SettingsPage> {
             },
           ),
           const SizedBox(height: 16),
-
           const Text('🗣️ لغة شرح المعلم:', style: TextStyle(fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
           DropdownButtonFormField<String>(
@@ -1069,7 +1052,6 @@ class _SettingsPageState extends State<SettingsPage> {
             },
           ),
           const SizedBox(height: 16),
-
           const Text('🔑 مفتاح Gemini API:', style: TextStyle(fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
           TextField(
@@ -1081,7 +1063,6 @@ class _SettingsPageState extends State<SettingsPage> {
             onChanged: (v) => widget.prefs.setString('apiKey', v.trim()),
           ),
           const SizedBox(height: 16),
-
           const Text('🤖 اسم النموذج (Model):', style: TextStyle(fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
           TextField(
@@ -1093,7 +1074,6 @@ class _SettingsPageState extends State<SettingsPage> {
             onChanged: (v) => widget.prefs.setString('model', v.trim()),
           ),
           const SizedBox(height: 16),
-
           SwitchListTile(
             title: const Text('الوضع الليلي (Dark Mode) 🌙'),
             value: _dark,
@@ -1102,7 +1082,6 @@ class _SettingsPageState extends State<SettingsPage> {
               widget.onChanged(_lang, _dark);
             },
           ),
-
           const SizedBox(height: 20),
           ElevatedButton.icon(
             onPressed: () {

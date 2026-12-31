@@ -28,12 +28,16 @@ class KnowledgeBase {
 
   Future<void> load() async {
     if (_loaded) return;
-    final raw = await rootBundle.loadString('assets/knowledge_base.json');
-    final data = jsonDecode(raw);
-    _vocab = List<Map<String, dynamic>>.from(data['vocab'] ?? []);
-    _grammar = List<Map<String, dynamic>>.from(data['grammar'] ?? []);
-    _sentences = List<Map<String, dynamic>>.from(data['sentences'] ?? []);
-    _loaded = true;
+    try {
+      final raw = await rootBundle.loadString('assets/knowledge_base.json');
+      final data = jsonDecode(raw);
+      _vocab = List<Map<String, dynamic>>.from(data['vocab'] ?? []);
+      _grammar = List<Map<String, dynamic>>.from(data['grammar'] ?? []);
+      _sentences = List<Map<String, dynamic>>.from(data['sentences'] ?? []);
+      _loaded = true;
+    } catch (_) {
+      _loaded = true;
+    }
   }
 
   List<KnowledgeItem> search(String query, {int limit = 5}) {
