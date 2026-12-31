@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_tts/flutter_tts.dart';
+import 'knowledge_base.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -193,6 +194,7 @@ class _TutorTabState extends State<TutorTab> with SingleTickerProviderStateMixin
     _explainLang = widget.prefs.getString('explainLang') ?? 'الدارجة الجزائرية';
     _pulseCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 1200))..repeat(reverse: true);
     _initTts();
+    KnowledgeBase().load();
   }
 
   Future<void> _initTts() async {
@@ -269,16 +271,26 @@ class _TutorTabState extends State<TutorTab> with SingleTickerProviderStateMixin
         'https://generativelanguage.googleapis.com/v1beta/models/$_model:generateContent?key=${_apiKey.trim()}',
       );
 
-      final recent = _msgs.length > 9 ? _msgs.sublist(_msgs.length - 9) : _msgs;
-      final contents = recent
-          .where((m) => m['text'] != _msgs.first['text'])
-          .map((m) => {
-                'role': m['role'] == 'user' ? 'user' : 'model',
-                'parts': [
-                  {'text': m['text']}
-                ]
-              })
-          .toList();
+      await KnowledgeBase().load();
+      final ragItems = KnowledgeBase().search(text, limit: 5);
+      final ragContext = KnowledgeBase().buildContext(ragItems);
+      final enrichedUserText = ragContext.isEmpty
+          ? text
+          : '[معلومات مرجعية من قاعدة المعرفة]\n$ragContext\n[سؤال الطالب]\n$text';
+
+      final recent = _msgs.length > 8 ? _msgs.sublist(_msgs.length - 8) : _msgs;
+      final contents = <Map<String, dynamic>>[];
+      for (int i = 0; i < recent.length; i++) {
+        final m = recent[i];
+        if (m['text'] == _msgs.first['text']) continue;
+        final isLastUser = (i == recent.length - 1 && m['role'] == 'user');
+        contents.add({
+          'role': m['role'] == 'user' ? 'user' : 'model',
+          'parts': [
+            {'text': isLastUser ? enrichedUserText : m['text']}
+          ]
+        });
+      }
 
       final res = await http.post(
         url,
@@ -292,7 +304,7 @@ class _TutorTabState extends State<TutorTab> with SingleTickerProviderStateMixin
           'contents': contents,
           'generationConfig': {
             'temperature': 0.65,
-            'maxOutputTokens': 700,
+            'maxOutputTokens': 600,
           }
         }),
       );
@@ -514,6 +526,14 @@ class _TutorTabState extends State<TutorTab> with SingleTickerProviderStateMixin
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       _buildFormattedText(m['text']!, isUser),
+                      if (!isUser)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 6),
+                          child: Text(
+                            '📚 مدعوم بـ Goethe 5000 + 365 قاعدة + 2300 جملة',
+                            style: TextStyle(fontSize: 10.5, color: Colors.grey),
+                          ),
+                        ),
                       if (!isUser)
                         Align(
                           alignment: Alignment.centerLeft,
