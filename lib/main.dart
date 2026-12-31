@@ -6,6 +6,18 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'knowledge_base.dart';
 
+// ==================== المفتاح المخفي (ضعه هنا) ====================
+const String kDefaultGeminiKey = 'AIzaSy...ضع_مفتاحك_هنا_كامل_...';
+// =================================================================
+
+const List<String> kModels = [
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-flash-latest',
+  'gemini-2.0-flash',
+  'gemini-3.8-flash',
+];
+
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final prefs = await SharedPreferences.getInstance();
@@ -171,33 +183,25 @@ class _TutorTabState extends State<TutorTab> with SingleTickerProviderStateMixin
   final FlutterTts _tts = FlutterTts();
   late AnimationController _pulseCtrl;
 
-  String _proxyUrl = '';
-  String _appToken = '';
-  String _model = 'gemini-3.8-flash';
-  final List<String> _fallbackModels = const [
-    'gemini-3.8-flash',
-    'gemini-3.6-flash',
-    'gemini-2.5-flash',
-    'gemini-2.0-flash',
-  ];
+  String _geminiKey = '';
   String _explainLang = 'الدارجة الجزائرية';
   bool _loading = false;
   bool _speaking = false;
-  String _statusMsg = 'جاهز 24/24 • A1 إلى C1 • RAG مفعّل';
+  String _statusMsg = 'جاهز 24/24 • A1 إلى C1 • محرك محلي + AI';
 
   final List<Map<String, String>> _msgs = [
     {
       'role': 'assistant',
-      'text': 'أهلاً بيك! أنا أستاذ عيادي حمدي 🇩🇿.\nأنا هنا نعلمك الألمانية من A1 حتى C1 بالدارجة، بطريقة ممتعة وسريعة.\nاضغط على أي زر سريع أو اكتب جملتك، وإذا حبيت تسمع النطق اضغط على أيقونة السماعة 🔉.'
+      'text': 'أهلاً بيك! أنا أستاذ عيادي حمدي 🇩🇿.\nأنا هنا نعلمك الألمانية من A1 حتى C1 بالدارجة، بطريقة ممتعة وسريعة.\nاكتب جملتك أو اختر زراً سريعاً، واضغط على السماعة 🔉 لسماع النطق.'
     }
   ];
 
   @override
   void initState() {
     super.initState();
-    _proxyUrl = widget.prefs.getString('proxyUrl') ?? '';
-    _appToken = widget.prefs.getString('appToken') ?? '';
-    _model = widget.prefs.getString('model') ?? 'gemini-3.8-flash';
+    _geminiKey = kDefaultGeminiKey.isNotEmpty
+        ? kDefaultGeminiKey
+        : (widget.prefs.getString('apiKey') ?? '');
     _explainLang = widget.prefs.getString('explainLang') ?? 'الدارجة الجزائرية';
     _pulseCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 1200))..repeat(reverse: true);
     _initTts();
@@ -238,14 +242,25 @@ class _TutorTabState extends State<TutorTab> with SingleTickerProviderStateMixin
     return widget.prefs.getInt('msgCount') ?? 0;
   }
 
+  String _localRagAnswer(String question, List<KnowledgeItem> items) {
+    if (items.isEmpty) {
+      return 'سؤال ممتاز! باش نجاوبك بدقة 100% في الوضع المحلي، جرب كلمة ألمانية أو قاعدة مثل: Dativ، Akkusativ، Bahnhof، Ausbildung.';
+    }
+    final sb = StringBuffer();
+    sb.writeln('📚 جواب فوري من قاعدة المعرفة (Goethe 5000 + القواعد):');
+    sb.writeln();
+    for (final it in items) {
+      sb.writeln('• ${it.title} [${it.level}]');
+      sb.writeln('  ${it.body}');
+      sb.writeln();
+    }
+    sb.writeln('💡 تمرين سريع: أعد كتابة مثال واحد من فوق وغيّر الفاعل أو الزمن.');
+    return sb.toString();
+  }
+
   Future<void> _send([String? preset]) async {
     final text = (preset ?? _controller.text).trim();
     if (text.isEmpty) return;
-
-    if (_proxyUrl.trim().isEmpty) {
-      _showApiDialog();
-      return;
-    }
 
     if (!_isPro() && _todayCount() >= 5) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -259,134 +274,107 @@ class _TutorTabState extends State<TutorTab> with SingleTickerProviderStateMixin
     setState(() {
       _msgs.add({'role': 'user', 'text': text});
       _loading = true;
-      _statusMsg = 'جاري التحليل والرد بسرعة...';
+      _statusMsg = 'جاري التحليل...';
     });
     if (preset == null) _controller.clear();
     _scrollDown();
 
+    await KnowledgeBase().load();
+    final ragItems = KnowledgeBase().search(text, limit: 5);
+    final ragContext = KnowledgeBase().buildContext(ragItems);
+
     const sysPrompt = '''
-أنت "أستاذ عيادي حمدي"، معلم لغة ألمانية جزائري محترف يعتمد على أبحاث تعلم اللغات (المدخل المفهوم، التذكر النشط، التكرار المتباعد).
+أنت "أستاذ عيادي حمدي"، معلم لغة ألمانية جزائري محترف يعتمد على أبحاث تعلم اللغات.
 قواعد صارمة:
-1. اشرح بإيجاز شديد وبالدارجة الجزائرية أو لغة الشرح المطلوبة، مع أمثلة ألمانية صحيحة 100%.
-2. لا تستخدم رموز Markdown الخام مثل ### أو **. استخدم نصاً نظيفاً وعناوين واضحة.
+1. اشرح بإيجاز شديد وبالدارجة الجزائرية، مع أمثلة ألمانية صحيحة 100%.
+2. لا تستخدم رموز Markdown الخام مثل ### أو **.
 3. عند التصحيح: اذكر الخطأ، التصحيح، شرح قصير، درجة /100، ومستوى CEFR.
-4. اختم بسؤال أو تمرين قصير جداً (سطر واحد).
-5. اجعل الرد أقل من 180 كلمة لضمان السرعة.
+4. اختم بتمرين قصير جداً (سطر واحد).
+5. أقل من 160 كلمة للسرعة.
 ''';
 
-    try {
-      await KnowledgeBase().load();
-      final ragItems = KnowledgeBase().search(text, limit: 5);
-      final ragContext = KnowledgeBase().buildContext(ragItems);
-      final enrichedUserText = ragContext.isEmpty
-          ? text
-          : '[معلومات مرجعية من قاعدة المعرفة]\n$ragContext\n[سؤال الطالب]\n$text';
+    String reply = '';
+    bool success = false;
 
-      final recent = _msgs.length > 8 ? _msgs.sublist(_msgs.length - 8) : _msgs;
-      final contents = <Map<String, dynamic>>[];
-      for (int i = 0; i < recent.length; i++) {
-        final m = recent[i];
-        if (m['text'] == _msgs.first['text']) continue;
-        final isLastUser = (i == recent.length - 1 && m['role'] == 'user');
-        contents.add({
-          'role': m['role'] == 'user' ? 'user' : 'model',
-          'parts': [
-            {'text': isLastUser ? enrichedUserText : m['text']}
-          ]
-        });
-      }
-
-      String reply = '';
-      bool success = false;
-
-      // قائمة النماذج: النموذج المحدد أولاً ثم البدائل
-      final modelsToTry = [_model, ..._fallbackModels.where((m) => m != _model)];
-
-      for (final modelName in modelsToTry) {
-        for (int attempt = 0; attempt < 3; attempt++) {
-          try {
-            setState(() => _statusMsg = 'محاولة الاتصال بالنموذج: $modelName (محاولة ${attempt + 1})');
-            final url = Uri.parse('$_proxyUrl/v1beta/models/$modelName:generateContent');
-
-            final res = await http.post(
-              url,
-              headers: {
-                'Content-Type': 'application/json',
-                if (_appToken.isNotEmpty) 'x-app-token': _appToken,
-              },
-              body: jsonEncode({
-                'system_instruction': {
-                  'parts': [
-                    {'text': '$sysPrompt\nلغة الشرح المفضلة للطالب: $_explainLang'}
-                  ]
-                },
-                'contents': contents,
-                'generationConfig': {
-                  'temperature': 0.65,
-                  'maxOutputTokens': 600,
-                }
-              }),
-            ).timeout(const Duration(seconds: 25));
-
-            final data = jsonDecode(res.body);
-
-            if (res.statusCode == 200 &&
-                data['candidates'] != null &&
-                data['candidates'].isNotEmpty) {
-              reply = data['candidates'][0]['content']['parts'][0]['text'];
-              _model = modelName; // حفظ النموذج الذي نجح
-              widget.prefs.setString('model', _model);
-              success = true;
-              break;
-            } else if (res.statusCode == 503 ||
-                (data['error'] != null && data['error']['message'].toString().contains('high demand'))) {
-              // ازدحام مؤقت: انتظار ثم إعادة المحاولة
-              final wait = (2 * pow(2, attempt)).toInt() + Random().nextInt(3);
-              setState(() => _statusMsg = 'الخادم مزدحم، إعادة المحاولة بعد $wait ثانية...');
-              await Future.delayed(Duration(seconds: wait));
-              continue;
-            } else if (res.statusCode == 429) {
-              // تجاوز الحد: ننتقل للنموذج التالي فوراً
-              break;
-            } else {
-              // خطأ آخر (مفتاح، إذن، إلخ) لا فائدة من إعادة المحاولة
-              reply = data['error'] != null
-                  ? 'خطأ من الخادم: ${data['error']['message']}'
-                  : 'تعذر الحصول على رد.';
-              success = true; // نعرض الخطأ للمستخدم
-              break;
-            }
-          } catch (e) {
-            // خطأ شبكة أو مهلة: إعادة المحاولة
-            if (attempt < 2) {
-              final wait = (2 * pow(2, attempt)).toInt() + 1;
-              setState(() => _statusMsg = 'تعذر الاتصال، إعادة المحاولة بعد $wait ثانية...');
-              await Future.delayed(Duration(seconds: wait));
-            } else {
-              reply = 'تعذر الاتصال بالشبكة: $e';
-              success = true;
-            }
-          }
-        }
-        if (success) break;
-      }
-
-      if (!success) {
-        reply = 'الخوادم مزدحمة حالياً (503) عبر جميع النماذج المتاحة. يرجى المحاولة بعد قليل.';
-      }
-
+    if (_geminiKey.trim().isEmpty) {
+      reply = _localRagAnswer(text, ragItems);
       setState(() {
         _msgs.add({'role': 'assistant', 'text': reply});
         _loading = false;
-        _statusMsg = 'جاهز 24/24 • A1 إلى C1 • RAG مفعّل';
+        _statusMsg = 'جاهز 24/24 • وضع محلي سريع';
       });
-    } catch (e) {
-      setState(() {
-        _msgs.add({'role': 'assistant', 'text': 'خطأ غير متوقع: $e'});
-        _loading = false;
-        _statusMsg = 'جاهز 24/24 • A1 إلى C1 • RAG مفعّل';
+      _scrollDown();
+      return;
+    }
+
+    final enrichedUserText = ragContext.isEmpty
+        ? text
+        : '[معلومات مرجعية من قاعدة المعرفة]\n$ragContext\n[سؤال الطالب]\n$text';
+
+    final recent = _msgs.length > 8 ? _msgs.sublist(_msgs.length - 8) : _msgs;
+    final contents = <Map<String, dynamic>>[];
+    for (int i = 0; i < recent.length; i++) {
+      final m = recent[i];
+      if (m['text'] == _msgs.first['text']) continue;
+      final isLastUser = (i == recent.length - 1 && m['role'] == 'user');
+      contents.add({
+        'role': m['role'] == 'user' ? 'user' : 'model',
+        'parts': [
+          {'text': isLastUser ? enrichedUserText : m['text']}
+        ]
       });
     }
+
+    for (final modelName in kModels) {
+      for (int attempt = 0; attempt < 2; attempt++) {
+        try {
+          setState(() => _statusMsg = 'جاري الرد...');
+          final url = Uri.parse(
+            'https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent?key=${_geminiKey.trim()}',
+          );
+          final res = await http.post(
+            url,
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'system_instruction': {
+                'parts': [
+                  {'text': '$sysPrompt\nلغة الشرح: $_explainLang'}
+                ]
+              },
+              'contents': contents,
+              'generationConfig': {'temperature': 0.65, 'maxOutputTokens': 550},
+            }),
+          ).timeout(const Duration(seconds: 15));
+
+          final data = jsonDecode(res.body);
+          if (res.statusCode == 200 &&
+              data['candidates'] != null &&
+              data['candidates'].isNotEmpty) {
+            reply = data['candidates'][0]['content']['parts'][0]['text'];
+            success = true;
+            break;
+          }
+          if (res.statusCode == 503 || res.statusCode == 429 || res.statusCode == 500) {
+            await Future.delayed(Duration(milliseconds: 600 + Random().nextInt(500)));
+            continue;
+          }
+          break;
+        } catch (_) {
+          await Future.delayed(const Duration(milliseconds: 500));
+        }
+      }
+      if (success) break;
+    }
+
+    if (!success) {
+      reply = _localRagAnswer(text, ragItems);
+    }
+
+    setState(() {
+      _msgs.add({'role': 'assistant', 'text': reply});
+      _loading = false;
+      _statusMsg = 'جاهز 24/24 • A1 إلى C1';
+    });
     _scrollDown();
   }
 
@@ -400,66 +388,6 @@ class _TutorTabState extends State<TutorTab> with SingleTickerProviderStateMixin
         );
       }
     });
-  }
-
-  Future<void> _showApiDialog() async {
-    final urlCtrl = TextEditingController(text: _proxyUrl);
-    final tokenCtrl = TextEditingController(text: _appToken);
-    final modelCtrl = TextEditingController(text: _model);
-    await showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('إعدادات الخادم الوسيط'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: urlCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Proxy URL',
-                  hintText: 'https://your-worker.workers.dev',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: tokenCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'App Token (اختياري)',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: modelCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Model',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
-          ElevatedButton(
-            onPressed: () {
-              setState(() {
-                _proxyUrl = urlCtrl.text.trim();
-                _appToken = tokenCtrl.text.trim();
-                _model = modelCtrl.text.trim().isEmpty ? 'gemini-3.8-flash' : modelCtrl.text.trim();
-              });
-              widget.prefs.setString('proxyUrl', _proxyUrl);
-              widget.prefs.setString('appToken', _appToken);
-              widget.prefs.setString('model', _model);
-              Navigator.pop(ctx);
-            },
-            child: const Text('حفظ'),
-          ),
-        ],
-      ),
-    );
   }
 
   @override
@@ -526,18 +454,13 @@ class _TutorTabState extends State<TutorTab> with SingleTickerProviderStateMixin
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      _loading ? _statusMsg : 'جاهز 24/24 • A1 إلى C1 • RAG مفعّل',
+                      _loading ? _statusMsg : 'جاهز 24/24 • A1 إلى C1 • RAG محلي + AI',
                       style: const TextStyle(fontSize: 12, color: Colors.white70),
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                     ),
                   ],
                 ),
-              ),
-              IconButton(
-                icon: const Icon(Icons.key_rounded, color: Colors.amberAccent),
-                tooltip: 'إعدادات الخادم',
-                onPressed: _showApiDialog,
               ),
             ],
           ),
@@ -595,7 +518,7 @@ class _TutorTabState extends State<TutorTab> with SingleTickerProviderStateMixin
                         Padding(
                           padding: const EdgeInsets.only(top: 6),
                           child: Text(
-                            '📚 مدعوم بـ Goethe 5000 + 365 قاعدة + 2300 جملة',
+                            '📚 Goethe 5000 + 365 قاعدة + 2300 جملة',
                             style: TextStyle(
                               fontSize: 10.5,
                               color: isDark ? Colors.white54 : Colors.grey.shade600,
@@ -1066,9 +989,6 @@ class _SettingsPageState extends State<SettingsPage> {
   late String _lang;
   late bool _dark;
   late String _explain;
-  late TextEditingController _proxyCtrl;
-  late TextEditingController _tokenCtrl;
-  late TextEditingController _modelCtrl;
 
   @override
   void initState() {
@@ -1076,9 +996,6 @@ class _SettingsPageState extends State<SettingsPage> {
     _lang = widget.uiLang;
     _dark = widget.darkMode;
     _explain = widget.prefs.getString('explainLang') ?? 'الدارجة الجزائرية';
-    _proxyCtrl = TextEditingController(text: widget.prefs.getString('proxyUrl') ?? '');
-    _tokenCtrl = TextEditingController(text: widget.prefs.getString('appToken') ?? '');
-    _modelCtrl = TextEditingController(text: widget.prefs.getString('model') ?? 'gemini-3.8-flash');
   }
 
   @override
@@ -1127,39 +1044,6 @@ class _SettingsPageState extends State<SettingsPage> {
             },
           ),
           const SizedBox(height: 16),
-          const Text('🌐 عنوان الخادم الوسيط (Proxy URL):', style: TextStyle(fontWeight: FontWeight.bold)),
-          const SizedBox(height: 8),
-          TextField(
-            controller: _proxyCtrl,
-            decoration: const InputDecoration(
-              hintText: 'https://your-worker.workers.dev',
-              border: OutlineInputBorder(),
-            ),
-            onChanged: (v) => widget.prefs.setString('proxyUrl', v.trim()),
-          ),
-          const SizedBox(height: 16),
-          const Text('🛡️ رمز التطبيق (App Token) - اختياري:', style: TextStyle(fontWeight: FontWeight.bold)),
-          const SizedBox(height: 8),
-          TextField(
-            controller: _tokenCtrl,
-            decoration: const InputDecoration(
-              hintText: 'اتركه فارغاً إذا لم تستخدمه',
-              border: OutlineInputBorder(),
-            ),
-            onChanged: (v) => widget.prefs.setString('appToken', v.trim()),
-          ),
-          const SizedBox(height: 16),
-          const Text('🤖 اسم النموذج الأساسي (Model):', style: TextStyle(fontWeight: FontWeight.bold)),
-          const SizedBox(height: 8),
-          TextField(
-            controller: _modelCtrl,
-            decoration: const InputDecoration(
-              hintText: 'gemini-3.8-flash',
-              border: OutlineInputBorder(),
-            ),
-            onChanged: (v) => widget.prefs.setString('model', v.trim()),
-          ),
-          const SizedBox(height: 16),
           SwitchListTile(
             title: const Text('الوضع الليلي (Dark Mode) 🌙'),
             value: _dark,
@@ -1171,9 +1055,6 @@ class _SettingsPageState extends State<SettingsPage> {
           const SizedBox(height: 20),
           ElevatedButton.icon(
             onPressed: () {
-              widget.prefs.setString('proxyUrl', _proxyCtrl.text.trim());
-              widget.prefs.setString('appToken', _tokenCtrl.text.trim());
-              widget.prefs.setString('model', _modelCtrl.text.trim());
               widget.prefs.setString('explainLang', _explain);
               ScaffoldMessenger.of(context).showSnackBar(
                 const SnackBar(content: Text('✅ تم حفظ الإعدادات بنجاح')),
