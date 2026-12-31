@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -170,11 +171,19 @@ class _TutorTabState extends State<TutorTab> with SingleTickerProviderStateMixin
   final FlutterTts _tts = FlutterTts();
   late AnimationController _pulseCtrl;
 
-  String _apiKey = '';
+  String _proxyUrl = '';
+  String _appToken = '';
   String _model = 'gemini-3.8-flash';
+  final List<String> _fallbackModels = const [
+    'gemini-3.8-flash',
+    'gemini-3.6-flash',
+    'gemini-2.5-flash',
+    'gemini-2.0-flash',
+  ];
   String _explainLang = 'الدارجة الجزائرية';
   bool _loading = false;
   bool _speaking = false;
+  String _statusMsg = 'جاهز 24/24 • A1 إلى C1 • RAG مفعّل';
 
   final List<Map<String, String>> _msgs = [
     {
@@ -186,7 +195,8 @@ class _TutorTabState extends State<TutorTab> with SingleTickerProviderStateMixin
   @override
   void initState() {
     super.initState();
-    _apiKey = widget.prefs.getString('apiKey') ?? '';
+    _proxyUrl = widget.prefs.getString('proxyUrl') ?? '';
+    _appToken = widget.prefs.getString('appToken') ?? '';
     _model = widget.prefs.getString('model') ?? 'gemini-3.8-flash';
     _explainLang = widget.prefs.getString('explainLang') ?? 'الدارجة الجزائرية';
     _pulseCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 1200))..repeat(reverse: true);
@@ -232,7 +242,7 @@ class _TutorTabState extends State<TutorTab> with SingleTickerProviderStateMixin
     final text = (preset ?? _controller.text).trim();
     if (text.isEmpty) return;
 
-    if (_apiKey.trim().isEmpty) {
+    if (_proxyUrl.trim().isEmpty) {
       _showApiDialog();
       return;
     }
@@ -249,6 +259,7 @@ class _TutorTabState extends State<TutorTab> with SingleTickerProviderStateMixin
     setState(() {
       _msgs.add({'role': 'user', 'text': text});
       _loading = true;
+      _statusMsg = 'جاري التحليل والرد بسرعة...';
     });
     if (preset == null) _controller.clear();
     _scrollDown();
@@ -271,10 +282,6 @@ class _TutorTabState extends State<TutorTab> with SingleTickerProviderStateMixin
           ? text
           : '[معلومات مرجعية من قاعدة المعرفة]\n$ragContext\n[سؤال الطالب]\n$text';
 
-      final url = Uri.parse(
-        'https://generativelanguage.googleapis.com/v1beta/models/$_model:generateContent?key=${_apiKey.trim()}',
-      );
-
       final recent = _msgs.length > 8 ? _msgs.sublist(_msgs.length - 8) : _msgs;
       final contents = <Map<String, dynamic>>[];
       for (int i = 0; i < recent.length; i++) {
@@ -289,41 +296,95 @@ class _TutorTabState extends State<TutorTab> with SingleTickerProviderStateMixin
         });
       }
 
-      final res = await http.post(
-        url,
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({
-          'system_instruction': {
-            'parts': [
-              {'text': '$sysPrompt\nلغة الشرح المفضلة للطالب: $_explainLang'}
-            ]
-          },
-          'contents': contents,
-          'generationConfig': {
-            'temperature': 0.65,
-            'maxOutputTokens': 600,
-          }
-        }),
-      );
+      String reply = '';
+      bool success = false;
 
-      final data = jsonDecode(res.body);
-      String reply = 'تعذر الحصول على رد. تحقق من المفتاح أو الإنترنت.';
-      if (res.statusCode == 200 &&
-          data['candidates'] != null &&
-          data['candidates'].isNotEmpty) {
-        reply = data['candidates'][0]['content']['parts'][0]['text'];
-      } else if (data['error'] != null) {
-        reply = 'خطأ من الخادم: ${data['error']['message']}';
+      // قائمة النماذج: النموذج المحدد أولاً ثم البدائل
+      final modelsToTry = [_model, ..._fallbackModels.where((m) => m != _model)];
+
+      for (final modelName in modelsToTry) {
+        for (int attempt = 0; attempt < 3; attempt++) {
+          try {
+            setState(() => _statusMsg = 'محاولة الاتصال بالنموذج: $modelName (محاولة ${attempt + 1})');
+            final url = Uri.parse('$_proxyUrl/v1beta/models/$modelName:generateContent');
+
+            final res = await http.post(
+              url,
+              headers: {
+                'Content-Type': 'application/json',
+                if (_appToken.isNotEmpty) 'x-app-token': _appToken,
+              },
+              body: jsonEncode({
+                'system_instruction': {
+                  'parts': [
+                    {'text': '$sysPrompt\nلغة الشرح المفضلة للطالب: $_explainLang'}
+                  ]
+                },
+                'contents': contents,
+                'generationConfig': {
+                  'temperature': 0.65,
+                  'maxOutputTokens': 600,
+                }
+              }),
+            ).timeout(const Duration(seconds: 25));
+
+            final data = jsonDecode(res.body);
+
+            if (res.statusCode == 200 &&
+                data['candidates'] != null &&
+                data['candidates'].isNotEmpty) {
+              reply = data['candidates'][0]['content']['parts'][0]['text'];
+              _model = modelName; // حفظ النموذج الذي نجح
+              widget.prefs.setString('model', _model);
+              success = true;
+              break;
+            } else if (res.statusCode == 503 ||
+                (data['error'] != null && data['error']['message'].toString().contains('high demand'))) {
+              // ازدحام مؤقت: انتظار ثم إعادة المحاولة
+              final wait = (2 * pow(2, attempt)).toInt() + Random().nextInt(3);
+              setState(() => _statusMsg = 'الخادم مزدحم، إعادة المحاولة بعد $wait ثانية...');
+              await Future.delayed(Duration(seconds: wait));
+              continue;
+            } else if (res.statusCode == 429) {
+              // تجاوز الحد: ننتقل للنموذج التالي فوراً
+              break;
+            } else {
+              // خطأ آخر (مفتاح، إذن، إلخ) لا فائدة من إعادة المحاولة
+              reply = data['error'] != null
+                  ? 'خطأ من الخادم: ${data['error']['message']}'
+                  : 'تعذر الحصول على رد.';
+              success = true; // نعرض الخطأ للمستخدم
+              break;
+            }
+          } catch (e) {
+            // خطأ شبكة أو مهلة: إعادة المحاولة
+            if (attempt < 2) {
+              final wait = (2 * pow(2, attempt)).toInt() + 1;
+              setState(() => _statusMsg = 'تعذر الاتصال، إعادة المحاولة بعد $wait ثانية...');
+              await Future.delayed(Duration(seconds: wait));
+            } else {
+              reply = 'تعذر الاتصال بالشبكة: $e';
+              success = true;
+            }
+          }
+        }
+        if (success) break;
+      }
+
+      if (!success) {
+        reply = 'الخوادم مزدحمة حالياً (503) عبر جميع النماذج المتاحة. يرجى المحاولة بعد قليل.';
       }
 
       setState(() {
         _msgs.add({'role': 'assistant', 'text': reply});
         _loading = false;
+        _statusMsg = 'جاهز 24/24 • A1 إلى C1 • RAG مفعّل';
       });
     } catch (e) {
       setState(() {
-        _msgs.add({'role': 'assistant', 'text': 'تعذر الاتصال بالشبكة: $e'});
+        _msgs.add({'role': 'assistant', 'text': 'خطأ غير متوقع: $e'});
         _loading = false;
+        _statusMsg = 'جاهز 24/24 • A1 إلى C1 • RAG مفعّل';
       });
     }
     _scrollDown();
@@ -342,41 +403,55 @@ class _TutorTabState extends State<TutorTab> with SingleTickerProviderStateMixin
   }
 
   Future<void> _showApiDialog() async {
-    final c = TextEditingController(text: _apiKey);
-    final m = TextEditingController(text: _model);
+    final urlCtrl = TextEditingController(text: _proxyUrl);
+    final tokenCtrl = TextEditingController(text: _appToken);
+    final modelCtrl = TextEditingController(text: _model);
     await showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('إعداد مفتاح Gemini API'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: c,
-              decoration: const InputDecoration(
-                labelText: 'API Key (AIza...)',
-                border: OutlineInputBorder(),
+        title: const Text('إعدادات الخادم الوسيط'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: urlCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Proxy URL',
+                  hintText: 'https://your-worker.workers.dev',
+                  border: OutlineInputBorder(),
+                ),
               ),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: m,
-              decoration: const InputDecoration(
-                labelText: 'Model',
-                border: OutlineInputBorder(),
+              const SizedBox(height: 10),
+              TextField(
+                controller: tokenCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'App Token (اختياري)',
+                  border: OutlineInputBorder(),
+                ),
               ),
-            ),
-          ],
+              const SizedBox(height: 10),
+              TextField(
+                controller: modelCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Model',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ],
+          ),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
           ElevatedButton(
             onPressed: () {
               setState(() {
-                _apiKey = c.text.trim();
-                _model = m.text.trim().isEmpty ? 'gemini-3.8-flash' : m.text.trim();
+                _proxyUrl = urlCtrl.text.trim();
+                _appToken = tokenCtrl.text.trim();
+                _model = modelCtrl.text.trim().isEmpty ? 'gemini-3.8-flash' : modelCtrl.text.trim();
               });
-              widget.prefs.setString('apiKey', _apiKey);
+              widget.prefs.setString('proxyUrl', _proxyUrl);
+              widget.prefs.setString('appToken', _appToken);
               widget.prefs.setString('model', _model);
               Navigator.pop(ctx);
             },
@@ -451,19 +526,17 @@ class _TutorTabState extends State<TutorTab> with SingleTickerProviderStateMixin
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      _loading
-                          ? 'جاري التحليل والرد بسرعة...'
-                          : _speaking
-                              ? '🔊 ينطق الألمانية الآن...'
-                              : 'جاهز 24/24 • A1 إلى C1 • RAG مفعّل',
+                      _loading ? _statusMsg : 'جاهز 24/24 • A1 إلى C1 • RAG مفعّل',
                       style: const TextStyle(fontSize: 12, color: Colors.white70),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
                     ),
                   ],
                 ),
               ),
               IconButton(
                 icon: const Icon(Icons.key_rounded, color: Colors.amberAccent),
-                tooltip: 'مفتاح API',
+                tooltip: 'إعدادات الخادم',
                 onPressed: _showApiDialog,
               ),
             ],
@@ -993,7 +1066,8 @@ class _SettingsPageState extends State<SettingsPage> {
   late String _lang;
   late bool _dark;
   late String _explain;
-  late TextEditingController _keyCtrl;
+  late TextEditingController _proxyCtrl;
+  late TextEditingController _tokenCtrl;
   late TextEditingController _modelCtrl;
 
   @override
@@ -1002,7 +1076,8 @@ class _SettingsPageState extends State<SettingsPage> {
     _lang = widget.uiLang;
     _dark = widget.darkMode;
     _explain = widget.prefs.getString('explainLang') ?? 'الدارجة الجزائرية';
-    _keyCtrl = TextEditingController(text: widget.prefs.getString('apiKey') ?? '');
+    _proxyCtrl = TextEditingController(text: widget.prefs.getString('proxyUrl') ?? '');
+    _tokenCtrl = TextEditingController(text: widget.prefs.getString('appToken') ?? '');
     _modelCtrl = TextEditingController(text: widget.prefs.getString('model') ?? 'gemini-3.8-flash');
   }
 
@@ -1052,18 +1127,29 @@ class _SettingsPageState extends State<SettingsPage> {
             },
           ),
           const SizedBox(height: 16),
-          const Text('🔑 مفتاح Gemini API:', style: TextStyle(fontWeight: FontWeight.bold)),
+          const Text('🌐 عنوان الخادم الوسيط (Proxy URL):', style: TextStyle(fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
           TextField(
-            controller: _keyCtrl,
+            controller: _proxyCtrl,
             decoration: const InputDecoration(
-              hintText: 'AIza...',
+              hintText: 'https://your-worker.workers.dev',
               border: OutlineInputBorder(),
             ),
-            onChanged: (v) => widget.prefs.setString('apiKey', v.trim()),
+            onChanged: (v) => widget.prefs.setString('proxyUrl', v.trim()),
           ),
           const SizedBox(height: 16),
-          const Text('🤖 اسم النموذج (Model):', style: TextStyle(fontWeight: FontWeight.bold)),
+          const Text('🛡️ رمز التطبيق (App Token) - اختياري:', style: TextStyle(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _tokenCtrl,
+            decoration: const InputDecoration(
+              hintText: 'اتركه فارغاً إذا لم تستخدمه',
+              border: OutlineInputBorder(),
+            ),
+            onChanged: (v) => widget.prefs.setString('appToken', v.trim()),
+          ),
+          const SizedBox(height: 16),
+          const Text('🤖 اسم النموذج الأساسي (Model):', style: TextStyle(fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
           TextField(
             controller: _modelCtrl,
@@ -1085,7 +1171,8 @@ class _SettingsPageState extends State<SettingsPage> {
           const SizedBox(height: 20),
           ElevatedButton.icon(
             onPressed: () {
-              widget.prefs.setString('apiKey', _keyCtrl.text.trim());
+              widget.prefs.setString('proxyUrl', _proxyCtrl.text.trim());
+              widget.prefs.setString('appToken', _tokenCtrl.text.trim());
               widget.prefs.setString('model', _modelCtrl.text.trim());
               widget.prefs.setString('explainLang', _explain);
               ScaffoldMessenger.of(context).showSnackBar(
